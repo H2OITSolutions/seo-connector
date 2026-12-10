@@ -2,7 +2,7 @@
 /**
  * Plugin Name: SEO Autopilot Connector
  * Description: Lets the H2O IT Solutions SEO tool apply approved SEO fixes to this site through one signed endpoint. Only a short fixed list of operations is accepted; every change is logged and can be undone.
- * Version: 1.2.1
+ * Version: 1.3.0
  * Author: H2O IT Solutions
  * Requires at least: 5.8
  * Requires PHP: 7.4
@@ -15,12 +15,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 require_once __DIR__ . '/allowlist.php';
 
 final class SEO_Autopilot_Connector {
-	const VERSION   = '1.2.1';
+	const VERSION   = '1.3.0';
 	const DB_VER    = '2';
 	const WINDOW    = 120;   // seconds a signed request stays valid
 	const RATE      = 120;   // requests a minute
 	const KEEP_DAYS = 30;    // undo log retention
-	const UPDATE_PUBKEY = '486b34ee79b35c13dc522b7b4fe9db43571fbd9c35dccec06ebc884e064d323b'; // Ed25519 public key; plugin updates must be signed with the matching release key
+	const UPDATE_PUBKEY = 'bbdaa7eac1e8bedc76481a1a59064c6c2943058fc448f3a2860608d67c395a62'; // Ed25519 public key; updates must be signed with the matching release key, which exists only in the GitHub release environment
 	const DEFAULT_OPTIONS = array( 'wds_sitemap_options', 'wds_onpage_options' );
 
 	public static function init() {
