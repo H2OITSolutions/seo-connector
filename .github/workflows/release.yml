@@ -1,0 +1,107 @@
+# Signs and publishes a plugin release. Runs only for a release tag (v1.2.3).
+# The signing key exists only as the secret RELEASE_KEY_SEED of the environment "connector-release",
+# and that environment hands it over only after the required reviewer approves this run.
+name: Release
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.zip.outputs.version }}
+      sha256: ${{ steps.zip.outputs.sha256 }}
+      diff: ${{ steps.diff.outputs.url }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tagged commit must be on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: PHP syntax and allowlist vectors
+        run: |
+          for f in seo-autopilot-connector/*.php tests/*.php; do php -l "$f"; done
+          php tests/vectors-test.php
+      - name: Build the zip from the tagged commit
+        id: zip
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          read -r ver sha < <(python3 tools/build-zip.py dist)
+          [ "v$ver" = "$TAG" ] || { echo "tag $TAG does not match plugin version $ver"; exit 1; }
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+      - name: Link to what changed
+        id: diff
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$TAG^" 2>/dev/null || true)"
+          if [ -n "$prev" ]; then url="$REPO_URL/compare/$prev...$TAG"; what="Changes since $prev"; else url="$REPO_URL/commits/$TAG"; what="First release: every commit"; fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Review before approving::$what: $url"
+          {
+            echo "## Release $TAG is waiting for approval"
+            echo "**$what:** $url"
+            echo
+            echo "- Commit: $REPO_URL/commit/$GITHUB_SHA"
+            echo "- Zip SHA-256: \`${{ steps.zip.outputs.sha256 }}\`"
+            echo
+            echo "Approve only if every change at that link is one you expect, including anything under \`.github/workflows/\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: connector-release
+      url: ${{ needs.build.outputs.diff }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      - name: Sign
+        env:
+          SEED: ${{ secrets.RELEASE_KEY_SEED }}
+          VER: ${{ needs.build.outputs.version }}
+          SHA: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          zip="dist/seo-autopilot-connector-$VER.zip"
+          [ "$(sha256sum "$zip" | cut -d' ' -f1)" = "$SHA" ] || { echo "the zip changed between build and signing"; exit 1; }
+          [ "${#SEED}" = 64 ] || { echo "the release key secret is missing or malformed"; exit 1; }
+          key="$RUNNER_TEMP/key.der"
+          python3 -c 'import os,sys; open(sys.argv[1],"wb").write(bytes.fromhex("302e020100300506032b657004220420"+os.environ["SEED"]))' "$key"
+          openssl pkey -inform DER -in "$key" -pubout -outform DER -out "$RUNNER_TEMP/pub.der"
+          pub="$(tail -c 32 "$RUNNER_TEMP/pub.der" | od -An -tx1 | tr -d ' \n')"
+          unzip -p "$zip" seo-autopilot-connector/seo-autopilot-connector.php | grep -q "const UPDATE_PUBKEY = '$pub'" || { echo "the plugin does not embed this release key's public half"; rm -f "$key"; exit 1; }
+          printf 'seo-autopilot-connector\n%s\n%s' "$VER" "$SHA" > "$RUNNER_TEMP/msg"
+          openssl pkeyutl -sign -inkey "$key" -keyform DER -rawin -in "$RUNNER_TEMP/msg" -out "$RUNNER_TEMP/sig"
+          rm -f "$key"
+          openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/pub.der" -keyform DER -rawin -in "$RUNNER_TEMP/msg" -sigfile "$RUNNER_TEMP/sig"
+          base64 -w0 "$RUNNER_TEMP/sig" > "dist/seo-autopilot-connector-$VER.sig"; echo >> "dist/seo-autopilot-connector-$VER.sig"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VER: ${{ needs.build.outputs.version }}
+          SHA: ${{ needs.build.outputs.sha256 }}
+        run: |
+          gh release create "$TAG" "dist/seo-autopilot-connector-$VER.zip" "dist/seo-autopilot-connector-$VER.sig" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "SEO Autopilot Connector $VER" \
+            --notes "Signed release. Zip SHA-256: $SHA"
