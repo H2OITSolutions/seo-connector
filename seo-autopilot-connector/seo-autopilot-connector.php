@@ -2,7 +2,7 @@
 /**
  * Plugin Name: SEO Autopilot Connector
  * Description: Lets the H2O IT Solutions SEO tool apply approved SEO fixes to this site through one signed endpoint. Only a short fixed list of operations is accepted; every change is logged and can be undone.
- * Version: 1.3.0
+ * Version: 1.3.1
  * Author: H2O IT Solutions
  * Requires at least: 5.8
  * Requires PHP: 7.4
@@ -15,7 +15,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 require_once __DIR__ . '/allowlist.php';
 
 final class SEO_Autopilot_Connector {
-	const VERSION   = '1.3.0';
+	const VERSION   = '1.3.1';
 	const DB_VER    = '2';
 	const WINDOW    = 120;   // seconds a signed request stays valid
 	const RATE      = 120;   // requests a minute
@@ -223,7 +223,8 @@ final class SEO_Autopilot_Connector {
 			$out = 'Error: ' . $e->getMessage();
 		}
 		$id    = $is_write ? self::log( $batch, $argv, $rc, $out, $undo ? wp_json_encode( $undo ) : '' ) : 0;
-		return array( 'rc' => $rc, 'out' => $out, 'id' => $id );
+		$cache = ( $is_write && 0 === $rc && $undo ) ? self::purge( $undo ) : '';
+		return array( 'rc' => $rc, 'out' => $out, 'id' => $id, 'cache' => $cache );
 	}
 
 	private static function allowed_options() {
@@ -669,6 +670,7 @@ final class SEO_Autopilot_Connector {
 				foreach ( array_reverse( is_array( $steps ) ? $steps : array() ) as $s ) {
 					self::undo_step( $s );
 				}
+				self::purge( is_array( $steps ) ? $steps : array() );
 				$wpdb->update( self::table(), array( 'undone' => 1 ), array( 'id' => (int) $r->id ) );
 				$n++;
 			} catch ( Throwable $e ) {
@@ -677,6 +679,57 @@ final class SEO_Autopilot_Connector {
 		}
 		self::log( $batch, array( 'undo', $batch ), $bad ? 1 : 0, "undid $n change(s)" . ( $bad ? '; failed: ' . implode( '; ', $bad ) : '' ), '' );
 		return array( 'rc' => $bad ? 1 : 0, 'out' => ( $bad ? 'Error: ' . implode( '; ', $bad ) . '. ' : 'Success: ' ) . "Undid $n change" . ( 1 === $n ? '' : 's' ) . '.', 'undone' => $n );
+	}
+
+	/**
+	 * After a change, drop the cached copies of what changed, so visitors and search engines get the new page and not a stored old one.
+	 * A change to one post clears that post; a change to an option, a category or a redirect clears the whole page cache.
+	 * Only the public "clear cache" calls of the cache plugins are used; when none is installed this does nothing.
+	 */
+	private static function purge( array $steps ) {
+		$ids = array();
+		$all = false;
+		foreach ( $steps as $s ) {
+			$t = isset( $s['t'] ) ? $s['t'] : '';
+			if ( 'meta' === $t || 'post' === $t ) {
+				$ids[ (int) $s['id'] ] = 1;
+			} elseif ( 'sr' === $t ) {
+				foreach ( (array) $s['rows'] as $row ) {
+					$ids[ (int) $row['id'] ] = 1;
+				}
+			} else {
+				$all = true;
+			}
+		}
+		try {
+			if ( $all ) {
+				wp_cache_flush();
+				do_action( 'wphb_clear_page_cache' );             // Hummingbird
+				do_action( 'litespeed_purge_all' );               // LiteSpeed Cache
+				foreach ( array( 'rocket_clean_domain', 'w3tc_flush_all', 'wp_cache_clear_cache', 'sg_cachepress_purge_cache' ) as $f ) { // WP Rocket, W3 Total Cache, WP Super Cache, SiteGround
+					if ( function_exists( $f ) ) {
+						$f();
+					}
+				}
+				if ( function_exists( 'wpfc_clear_all_cache' ) ) { // WP Fastest Cache
+					wpfc_clear_all_cache( true );
+				}
+				return 'all';
+			}
+			foreach ( array_keys( $ids ) as $id ) {
+				clean_post_cache( $id );
+				do_action( 'wphb_clear_page_cache', $id );
+				do_action( 'litespeed_purge_post', $id );
+				foreach ( array( 'rocket_clean_post', 'w3tc_flush_post', 'wpsc_delete_post_cache', 'wpfc_clear_post_cache_by_id' ) as $f ) {
+					if ( function_exists( $f ) ) {
+						$f( $id );
+					}
+				}
+			}
+		} catch ( Throwable $e ) {
+			return 'failed: ' . $e->getMessage();
+		}
+		return $ids ? 'posts ' . implode( ',', array_keys( $ids ) ) : '';
 	}
 
 	private static function undo_step( array $s ) {

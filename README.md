@@ -19,3 +19,8 @@ Releases are built and signed on GitHub, never on a server:
 An installed plugin accepts an update only if it is newer than what is installed and its signature matches the public
 key embedded in the plugin (`UPDATE_PUBKEY`). The signature covers `"seo-autopilot-connector\n<version>\n<sha256 of the zip>"`.
 The plugin never updates itself: an update is sent only when the operator presses Update now in the SEO tool.
+
+## Changes
+
+- 1.3.1: after a change (or an undo), the plugin clears the cached copy of what changed, using the cache plugin's own "clear cache" call (Hummingbird, LiteSpeed Cache, WP Rocket, W3 Total Cache, WP Super Cache, WP Fastest Cache, SiteGround). A change to one post clears that post; a change to an option, a category or a redirect clears the whole page cache.
+- 1.3.0: release key held by GitHub Actions; only newer versions are accepted; no automatic updates; every update attempt is logged.
